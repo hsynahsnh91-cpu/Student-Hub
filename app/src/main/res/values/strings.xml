@@ -1,0 +1,66 @@
+<resources>
+    <string name="app_name">Student Hub</string>
+    <string name="nav_timer">المؤقت</string>
+    <string name="nav_tasks">المهام</string>
+    <string name="nav_stats">الإحصاءات</string>
+    <string name="nav_settings">الإعدادات</string>
+
+    <string name="mode_pomodoro">بومودورو</string>
+    <string name="mode_flowmodoro">التدفق</string>
+    <string name="mode_countdown">تنازلي</string>
+    <string name="mode_stopwatch">إيقاف</string>
+    <string name="mode_interval">فترات</string>
+
+    <string name="phase_focus">تركيز</string>
+    <string name="phase_short_break">استراحة قصيرة</string>
+    <string name="phase_long_break">استراحة طويلة</string>
+    <string name="phase_prepare">استعد</string>
+    <string name="phase_work">عمل</string>
+    <string name="phase_rest">راحة</string>
+    <string name="phase_flow">وضع التدفق العميق</string>
+    <string name="phase_stopwatch">ساعة إيقاف حرة</string>
+    <string name="phase_countdown">عد تنازلي</string>
+
+    <string name="action_start">ابدأ</string>
+    <string name="action_pause">إيقاف مؤقت</string>
+    <string name="action_resume">استئناف</string>
+    <string name="action_reset">إعادة ضبط</string>
+    <string name="action_skip">تخطي</string>
+    <string name="action_lap">لفة جديدة</string>
+    <string name="action_finish_take_break">إنهاء وأخذ استراحة</string>
+    <string name="action_save_session">حفظ الجلسة</string>
+    <string name="action_zen_mode">وضع التركيز العميق</string>
+    <string name="action_exit_zen">الخروج من وضع التركيز</string>
+    <string name="action_ambient_sound">الأصوات المحيطية</string>
+    <string name="action_presets">القوالب الجاهزة</string>
+    <string name="action_add">إضافة</string>
+    <string name="action_save">حفظ</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="action_delete">حذف</string>
+    <string name="action_confirm">تأكيد</string>
+
+    <string name="notification_channel_name">تنبيهات الجلسات</string>
+    <string name="notification_channel_desc">إشعارات اكتمال جلسات التركيز والاستراحات في تطبيق Student Hub</string>
+    <string name="notification_focus_done_title">أحسنت! اكتملت جلسة التركيز</string>
+    <string name="notification_break_done_title">انتهت الاستراحة</string>
+    <string name="notification_break_done_body">حان وقت العودة إلى جلسة تركيز جديدة.</string>
+    <string name="notification_countdown_done_title">انتهى المؤقت التنازلي</string>
+    <string name="notification_interval_done_title">اكتملت جميع الفترات بنجاح</string>
+
+    <string name="developer_name">المهندس أبوعمر</string>
+    <string name="developer_tiktok_label">TikTok: eng1aboomar</string>
+    <string name="developer_tiktok_url">https://www.tiktok.com/@eng1aboomar</string>
+    <string name="about_title">حول التطبيق</string>
+    <string name="about_tagline">مساحة هادئة ومتكاملة لإدارة الوقت والتركيز العميق في الدراسة والعمل والحياة اليومية.</string>
+
+    <string name="cd_ambient_sound">اختيار صوت محيطي للتركيز</string>
+    <string name="cd_zen_mode">فتح وضع التركيز العميق ملء الشاشة</string>
+    <string name="cd_presets">عرض وتخصيص قوالب المؤقت</string>
+    <string name="cd_add_task">إضافة مهمة جديدة</string>
+    <string name="cd_delete_item">حذف العنصر</string>
+    <string name="cd_start_task_focus">بدء جلسة تركيز لهذه المهمة</string>
+    <string name="cd_app_banner">شعار تطبيق Student Hub</string>
+    <string name="cd_empty_illustration">رسم توضيحي لمكتب هادئ</string>
+    <string name="cd_open_tiktok">فتح حساب المطور على تيك توك</string>
+    <string name="cd_back">الرجوع</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Student Hub",
+  "description": "تطبيق مؤقت وتركيز احترافي شامل للدراسة والعمل والمهام اليومية مع إحصاءات دقيقة وأصوات تركيز محيطية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
