@@ -13,12 +13,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -59,6 +60,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StatsScreen
@@ -67,6 +71,7 @@ import com.example.ui.screens.TimerScreen
 import com.example.ui.theme.StudentHubTheme
 import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.viewmodel.UiMessage
+import com.example.ui.viewmodel.ZenOrientationMode
 import com.example.util.NotificationHelper
 
 enum class HubDestination(
@@ -103,6 +108,26 @@ class MainActivity : ComponentActivity() {
                 }
                 onDispose {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
+            // Dynamic zero-flicker orientation & true immersive fullscreen bars in Zen Mode
+            DisposableEffect(timerState.isZenMode, timerState.zenOrientation) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                if (timerState.isZenMode) {
+                    requestedOrientation = when (timerState.zenOrientation) {
+                        ZenOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        ZenOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    }
+                    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+                onDispose {
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    controller.show(WindowInsetsCompat.Type.systemBars())
                 }
             }
 
@@ -253,9 +278,9 @@ private fun StudentHubApp(viewModel: MainViewModel) {
                 AnimatedContent(
                     targetState = currentDestination,
                     transitionSpec = {
-                        val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                        (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 16 * direction }) togetherWith
-                            (fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -it / 18 * direction })
+                        (fadeIn(tween(130, easing = FastOutSlowInEasing)) +
+                            scaleIn(initialScale = 0.985f, animationSpec = tween(140, easing = FastOutSlowInEasing))) togetherWith
+                            fadeOut(tween(95, easing = FastOutSlowInEasing))
                     },
                     label = "hub_screen_transition",
                     modifier = Modifier.weight(1f),
@@ -288,6 +313,7 @@ private fun StudentHubApp(viewModel: MainViewModel) {
                             onVolumeChange = viewModel::setAmbientVolume,
                             onUpdateIntervalConfig = viewModel::updateIntervalConfig,
                             onToggleZenMode = viewModel::toggleZenMode,
+                            onToggleZenOrientation = viewModel::toggleZenOrientation,
                             onDismissStrictWarning = viewModel::dismissStrictWarning,
                             onGoToTasks = { currentDestination = HubDestination.TASKS },
                         )

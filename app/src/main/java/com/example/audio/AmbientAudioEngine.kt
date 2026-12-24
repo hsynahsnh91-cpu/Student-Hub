@@ -20,7 +20,7 @@ import kotlin.random.Random
  * Works completely offline with zero external audio assets or network dependencies.
  */
 class AmbientAudioEngine {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var ambientJob: Job? = null
     private var activeSound: AmbientSoundType = AmbientSoundType.OFF
     @Volatile

@@ -1,14 +1,19 @@
 package com.example.service
 
+import android.Manifest
+import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.util.NotificationHelper
@@ -26,7 +31,8 @@ class TimerForegroundService : Service() {
                 val isRunning = intent.getBooleanExtra(EXTRA_RUNNING, false)
                 val progress = intent.getIntExtra(EXTRA_PROGRESS, -1)
                 val showSkip = intent.getBooleanExtra(EXTRA_SHOW_SKIP, true)
-                val notification = buildNotification(title, text, isRunning, progress, showSkip)
+                val notification = buildNotification(this, title, text, isRunning, progress, showSkip)
+                isServiceRunning = true
                 runCatching {
                     val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
@@ -41,18 +47,16 @@ class TimerForegroundService : Service() {
                     )
                 }
             }
-            ACTION_TOGGLE_PAUSE -> {
-                TimerCommandBus.dispatch(TimerExternalCommand.TOGGLE_PAUSE_RESUME)
-            }
-            ACTION_SKIP -> {
-                TimerCommandBus.dispatch(TimerExternalCommand.SKIP_PHASE)
-            }
+            ACTION_TOGGLE_PAUSE -> TimerCommandBus.dispatch(TimerExternalCommand.TOGGLE_PAUSE_RESUME)
+            ACTION_SKIP -> TimerCommandBus.dispatch(TimerExternalCommand.SKIP_PHASE)
             ACTION_STOP -> {
                 TimerCommandBus.dispatch(TimerExternalCommand.STOP_RESET)
+                isServiceRunning = false
                 stopForegroundCompat()
                 stopSelf()
             }
             ACTION_STOP_SERVICE_ONLY -> {
+                isServiceRunning = false
                 stopForegroundCompat()
                 stopSelf()
             }
@@ -60,89 +64,9 @@ class TimerForegroundService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(
-        title: String,
-        timeText: String,
-        isRunning: Boolean,
-        progress: Int,
-        showSkip: Boolean,
-    ): android.app.Notification {
-        val openAppIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            10,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val toggleIntent = Intent(this, TimerForegroundService::class.java).apply {
-            action = ACTION_TOGGLE_PAUSE
-        }
-        val togglePi = PendingIntent.getService(
-            this,
-            11,
-            toggleIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val skipIntent = Intent(this, TimerForegroundService::class.java).apply {
-            action = ACTION_SKIP
-        }
-        val skipPi = PendingIntent.getService(
-            this,
-            12,
-            skipIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val stopIntent = Intent(this, TimerForegroundService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPi = PendingIntent.getService(
-            this,
-            13,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val builder = NotificationCompat.Builder(this, NotificationHelper.CHANNEL_ONGOING_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(timeText)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(contentIntent)
-            .addAction(
-                if (isRunning) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                if (isRunning) "إيقاف مؤقت" else "استئناف",
-                togglePi,
-            )
-
-        if (showSkip) {
-            builder.addAction(
-                android.R.drawable.ic_media_next,
-                "تخطي",
-                skipPi,
-            )
-        }
-
-        builder.addAction(
-            android.R.drawable.ic_menu_close_clear_cancel,
-            "إنهاء",
-            stopPi,
-        )
-
-        if (progress in 0..100) {
-            builder.setProgress(100, progress, false)
-        }
-
-        return builder.build()
+    override fun onDestroy() {
+        isServiceRunning = false
+        super.onDestroy()
     }
 
     private fun stopForegroundCompat() {
@@ -164,6 +88,76 @@ class TimerForegroundService : Service() {
         private const val EXTRA_PROGRESS = "extra_progress"
         private const val EXTRA_SHOW_SKIP = "extra_show_skip"
 
+        @Volatile
+        private var isServiceRunning: Boolean = false
+
+        private fun buildNotification(
+            context: Context,
+            title: String,
+            timeText: String,
+            isRunning: Boolean,
+            progress: Int,
+            showSkip: Boolean,
+        ): Notification {
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val contentIntent = PendingIntent.getActivity(
+                context,
+                10,
+                openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val togglePi = PendingIntent.getService(
+                context,
+                11,
+                Intent(context, TimerForegroundService::class.java).apply { action = ACTION_TOGGLE_PAUSE },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val skipPi = PendingIntent.getService(
+                context,
+                12,
+                Intent(context, TimerForegroundService::class.java).apply { action = ACTION_SKIP },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val stopPi = PendingIntent.getService(
+                context,
+                13,
+                Intent(context, TimerForegroundService::class.java).apply { action = ACTION_STOP },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val builder = NotificationCompat.Builder(context, NotificationHelper.CHANNEL_ONGOING_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(timeText)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setContentIntent(contentIntent)
+                .addAction(
+                    if (isRunning) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                    if (isRunning) "إيقاف مؤقت" else "استئناف",
+                    togglePi,
+                )
+
+            if (showSkip) {
+                builder.addAction(android.R.drawable.ic_media_next, "تخطي", skipPi)
+            }
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "إنهاء", stopPi)
+            if (progress in 0..100) {
+                builder.setProgress(100, progress, false)
+            }
+            return builder.build()
+        }
+
+        /**
+         * Anti-lag optimization: only calls startForegroundService() when starting/state-changing;
+         * subsequent 1-second updates use lightweight NotificationManagerCompat.notify() directly.
+         */
         fun startOrUpdate(
             context: Context,
             title: String,
@@ -171,7 +165,23 @@ class TimerForegroundService : Service() {
             isRunning: Boolean,
             progress: Int,
             showSkip: Boolean,
+            forceStartService: Boolean = false,
         ) {
+            if (isServiceRunning && !forceStartService) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!granted) return
+                }
+                runCatching {
+                    val notification = buildNotification(context, title, text, isRunning, progress, showSkip)
+                    NotificationManagerCompat.from(context).notify(NotificationHelper.NOTIFICATION_ID_ONGOING, notification)
+                }
+                return
+            }
+
             val intent = Intent(context, TimerForegroundService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_TITLE, title)
@@ -190,6 +200,8 @@ class TimerForegroundService : Service() {
         }
 
         fun stop(context: Context) {
+            if (!isServiceRunning) return
+            isServiceRunning = false
             val intent = Intent(context, TimerForegroundService::class.java).apply {
                 action = ACTION_STOP_SERVICE_ONLY
             }

@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
@@ -34,6 +35,8 @@ import com.example.util.DndHelper
 import com.example.util.FormatUtils
 import com.example.util.NotificationHelper
 import com.example.widget.StudentHubWidgetProvider
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -78,6 +81,12 @@ data class AnalyticsSummary(
     val categoryStats: List<CategoryStat> = emptyList(),
 )
 
+enum class ZenOrientationMode(val labelAr: String) {
+    PORTRAIT("شاقولي"),
+    LANDSCAPE("أفقي"),
+}
+
+@Immutable
 data class TimerUiState(
     val mode: TimerMode = TimerMode.POMODORO,
     val phase: TimerPhase = TimerPhase.FOCUS,
@@ -96,6 +105,7 @@ data class TimerUiState(
     val selectedCategoryColorHex: Long = 0xFF0F6B5B,
     val ambientSound: AmbientSoundType = AmbientSoundType.OFF,
     val isZenMode: Boolean = false,
+    val zenOrientation: ZenOrientationMode = ZenOrientationMode.PORTRAIT,
     val strictLeftAppWarning: Boolean = false,
     val sessionJustFinishedPulse: Int = 0,
     val recoveredSessionBanner: Boolean = false,
@@ -142,9 +152,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var baseElapsedMillis: Long = 0L
     private var currentSessionStartWall: Long = 0L
     private var appWentBackgroundAt: Long? = null
+    private var lastDisplayedSecond: Long = -1L
     private var lastNotifiedSecond: Long = -1L
     private var lastWidgetPushWall: Long = 0L
     private var initializedFromPrefs = false
+
+    private val safeIoHandler = CoroutineExceptionHandler { _, _ ->
+        // Prevent uncaught background coroutine failures from freezing/crashing the UI
+    }
 
     init {
         viewModelScope.launch {
@@ -607,21 +622,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun launchTicker() {
         tickerJob?.cancel()
+        lastDisplayedSecond = -1L
         lastNotifiedSecond = -1L
-        tickerJob = viewModelScope.launch {
+        tickerJob = viewModelScope.launch(Dispatchers.Default + safeIoHandler) {
             while (isActive) {
                 val state = _timerState.value
                 if (!state.isRunning) break
                 val elapsed = baseElapsedMillis + (SystemClock.elapsedRealtime() - lastAnchorRealtime).coerceAtLeast(0L)
                 val display = computeDisplayMillis(state, elapsed)
-                _timerState.update { it.copy(displayMillis = display) }
-
+                val isStopwatch = state.mode == TimerMode.STOPWATCH
                 val currentSec = display / 1000L
+
+                // Anti-lag optimization: only push UI state updates when the displayed unit changes
+                if (isStopwatch || currentSec != lastDisplayedSecond || display <= 0L) {
+                    lastDisplayedSecond = currentSec
+                    _timerState.update { it.copy(displayMillis = display) }
+                }
+
                 if (currentSec != lastNotifiedSecond) {
                     lastNotifiedSecond = currentSec
                     updateForegroundService(force = false)
                     val now = System.currentTimeMillis()
-                    if (now - lastWidgetPushWall >= 15_000L) {
+                    if (now - lastWidgetPushWall >= 30_000L) {
                         pushLiveWidgetSnapshot(force = false)
                     }
                 }
@@ -632,11 +654,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     (state.mode == TimerMode.FLOWMODORO && state.isFlowBreakPhase)
 
                 if (countsDown && display <= 0L) {
-                    onCountdownReachedZero()
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        onCountdownReachedZero()
+                    }
                     break
                 }
-                val delayMs = if (state.mode == TimerMode.STOPWATCH) 40L else 120L
-                delay(delayMs)
+                delay(if (isStopwatch) 50L else 200L)
             }
         }
     }
@@ -655,33 +678,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!settings.value.notificationsEnabled) return
         val titleSuffix = state.selectedTaskTitle ?: state.selectedCategoryName
         val title = "${state.phase.labelAr} • $titleSuffix"
-        val timeText = when (state.mode) {
-            TimerMode.STOPWATCH -> FormatUtils.formatDuration(state.displayMillis, showHoursIfZero = state.displayMillis >= 3_600_000L)
-            else -> FormatUtils.formatDuration(state.displayMillis, showHoursIfZero = state.displayMillis >= 3_600_000L)
-        }
+        val timeText = FormatUtils.formatDuration(state.displayMillis, showHoursIfZero = state.displayMillis >= 3_600_000L)
         val progress = if (state.targetMillis > 0L && state.mode != TimerMode.STOPWATCH) {
             val done = ((state.targetMillis - state.displayMillis).toFloat() / state.targetMillis.toFloat())
             (done * 100f).toInt().coerceIn(0, 100)
         } else -1
-
         val showSkip = state.mode == TimerMode.POMODORO || state.mode == TimerMode.INTERVAL || state.mode == TimerMode.FLOWMODORO
-        TimerForegroundService.startOrUpdate(
-            context = getApplication(),
-            title = title,
-            text = timeText,
-            isRunning = state.isRunning,
-            progress = progress,
-            showSkip = showSkip,
-        )
+        val app = getApplication<Application>()
+
+        viewModelScope.launch(Dispatchers.IO + safeIoHandler) {
+            TimerForegroundService.startOrUpdate(
+                context = app,
+                title = title,
+                text = timeText,
+                isRunning = state.isRunning,
+                progress = progress,
+                showSkip = showSkip,
+                forceStartService = force,
+            )
+        }
     }
 
     private fun stopForegroundService() {
-        TimerForegroundService.stop(getApplication())
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO + safeIoHandler) {
+            TimerForegroundService.stop(app)
+        }
     }
 
     private fun pushLiveWidgetSnapshot(force: Boolean) {
         val now = System.currentTimeMillis()
-        if (!force && now - lastWidgetPushWall < 10_000L) return
+        if (!force && now - lastWidgetPushWall < 15_000L) return
         lastWidgetPushWall = now
         val state = _timerState.value
         val live = LiveWidgetState(
@@ -691,15 +718,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             todayMinutes = (analytics.value.todaySeconds / 60L).toInt(),
         )
         TimerCommandBus.updateLiveState(live)
-        StudentHubWidgetProvider.updateAllWidgets(getApplication(), live)
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO + safeIoHandler) {
+            StudentHubWidgetProvider.updateAllWidgets(app, live)
+        }
     }
 
     private fun syncDnd(active: Boolean) {
         val ctx = getApplication<Application>()
-        if (active && settings.value.autoDndEnabled) {
-            DndHelper.setFocusDnd(ctx, true)
-        } else {
-            DndHelper.setFocusDnd(ctx, false)
+        val shouldEnable = active && settings.value.autoDndEnabled
+        viewModelScope.launch(Dispatchers.IO + safeIoHandler) {
+            DndHelper.setFocusDnd(ctx, shouldEnable)
         }
     }
 
@@ -1191,7 +1220,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleZenMode(enabled: Boolean) {
-        _timerState.update { it.copy(isZenMode = enabled) }
+        _timerState.update {
+            it.copy(
+                isZenMode = enabled,
+                zenOrientation = if (enabled) it.zenOrientation else ZenOrientationMode.PORTRAIT,
+            )
+        }
+    }
+
+    fun toggleZenOrientation() {
+        _timerState.update {
+            val next = if (it.zenOrientation == ZenOrientationMode.PORTRAIT) {
+                ZenOrientationMode.LANDSCAPE
+            } else {
+                ZenOrientationMode.PORTRAIT
+            }
+            it.copy(zenOrientation = next)
+        }
+    }
+
+    fun setZenOrientation(mode: ZenOrientationMode) {
+        _timerState.update { it.copy(zenOrientation = mode) }
     }
 
     fun dismissStrictWarning() {
@@ -1300,25 +1349,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun triggerHaptic(light: Boolean) {
         if (!settings.value.hapticEnabled) return
-        runCatching {
-            val ctx = getApplication<Application>()
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                ctx.getSystemService(Application.VIBRATOR_SERVICE) as? Vibrator
-            } ?: return
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = if (light) {
-                    VibrationEffect.createOneShot(22L, VibrationEffect.DEFAULT_AMPLITUDE)
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.Default + safeIoHandler) {
+            runCatching {
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator
                 } else {
-                    VibrationEffect.createWaveform(longArrayOf(0, 70, 60, 120, 60, 180), -1)
+                    @Suppress("DEPRECATION")
+                    ctx.getSystemService(Application.VIBRATOR_SERVICE) as? Vibrator
+                } ?: return@runCatching
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val effect = if (light) {
+                        VibrationEffect.createOneShot(20L, VibrationEffect.DEFAULT_AMPLITUDE)
+                    } else {
+                        VibrationEffect.createWaveform(longArrayOf(0, 70, 60, 120, 60, 180), -1)
+                    }
+                    vibrator.vibrate(effect)
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(if (light) 20L else 220L)
                 }
-                vibrator.vibrate(effect)
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(if (light) 22L else 220L)
             }
         }
     }

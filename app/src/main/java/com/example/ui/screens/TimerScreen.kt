@@ -39,6 +39,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -53,6 +55,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -79,7 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -102,7 +105,14 @@ import com.example.ui.components.OrbitalTimerRing
 import com.example.ui.components.PresetsSheet
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.viewmodel.TimerUiState
+import com.example.ui.viewmodel.ZenOrientationMode
 import com.example.util.FormatUtils
+import com.example.util.rememberDebouncedAction
+
+private val NoTextSelectionColors = TextSelectionColors(
+    handleColor = Color.Transparent,
+    backgroundColor = Color.Transparent,
+)
 
 @Composable
 fun TimerScreen(
@@ -129,12 +139,21 @@ fun TimerScreen(
     onVolumeChange: (Float) -> Unit,
     onUpdateIntervalConfig: (Int, Int, Int, Int) -> Unit,
     onToggleZenMode: (Boolean) -> Unit,
+    onToggleZenOrientation: () -> Unit,
     onDismissStrictWarning: () -> Unit,
     onGoToTasks: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showSoundSheet by remember { mutableStateOf(false) }
     var showPresetsSheet by remember { mutableStateOf(false) }
+
+    // Debounced primary actions to guard against accidental rapid double-taps & jank
+    val safeStartPause = rememberDebouncedAction(160L, onStartPause)
+    val safeReset = rememberDebouncedAction(220L, onReset)
+    val safeSkip = rememberDebouncedAction(220L, onSkip)
+    val safeZenOpen = rememberDebouncedAction(240L) { onToggleZenMode(true) }
+    val safeZenExit = rememberDebouncedAction(240L) { onToggleZenMode(false) }
+    val safeToggleOrientation = rememberDebouncedAction(300L, onToggleZenOrientation)
 
     val targetAccent = when (timerState.phase) {
         TimerPhase.FOCUS, TimerPhase.WORK, TimerPhase.COUNTDOWN -> MaterialTheme.colorScheme.primary
@@ -144,26 +163,27 @@ fun TimerScreen(
     }
     val accentColor by animateColorAsState(
         targetValue = targetAccent,
-        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
         label = "phase_accent",
     )
 
-    // Living Atmosphere breathing radial glow
-    val atmosphereTransition = rememberInfiniteTransition(label = "living_atmosphere")
-    val breathShift by atmosphereTransition.animateFloat(
-        initialValue = 0.0f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "breath_shift",
-    )
+    // Ultra-lightweight breathing alpha (zero Brush re-allocation when running via drawWithCache + graphicsLayer!)
+    val atmosphereAlpha = if (timerState.isRunning) {
+        val t = rememberInfiniteTransition(label = "living_atm")
+        t.animateFloat(
+            initialValue = 0.72f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "atm_alpha",
+        ).value
+    } else 0.78f
 
-    // Calm parallax + scale morph when toggling Zen Mode
     val mainContentScale by animateFloatAsState(
-        targetValue = if (timerState.isZenMode) 0.92f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (timerState.isZenMode) 0.94f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "zen_parallax_scale",
     )
 
@@ -213,391 +233,40 @@ fun TimerScreen(
     val dailyProgress = (todayMinutes.toFloat() / settings.dailyGoalMinutes.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
     val bgColor = MaterialTheme.colorScheme.background
 
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .drawBehind {
-                drawRect(color = bgColor)
-                val alphaTop = if (timerState.isRunning) 0.14f + 0.06f * breathShift else 0.08f
-                val radiusPrimary = size.maxDimension * (0.55f + 0.08f * breathShift)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = alphaTop),
-                            accentColor.copy(alpha = alphaTop * 0.3f),
-                            Color.Transparent,
-                        ),
-                        center = Offset(size.width * (0.35f + 0.3f * breathShift), size.height * 0.22f),
-                        radius = radiusPrimary,
-                    ),
-                    radius = radiusPrimary,
-                    center = Offset(size.width * (0.35f + 0.3f * breathShift), size.height * 0.22f),
-                )
-                if (timerState.isRunning) {
-                    val alphaBottom = 0.09f * (1f - breathShift * 0.4f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                accentColor.copy(alpha = alphaBottom),
-                                Color.Transparent,
-                            ),
-                            center = Offset(size.width * 0.8f, size.height * 0.85f),
-                            radius = size.maxDimension * 0.45f,
-                        ),
-                        radius = size.maxDimension * 0.45f,
-                        center = Offset(size.width * 0.8f, size.height * 0.85f),
-                    )
-                }
-            },
-    ) {
-        val isLandscapeDeskClock = maxWidth > maxHeight && maxWidth >= 560.dp
-
-        if (isLandscapeDeskClock) {
-            // Sleek Horizontal Desk Clock Mode for studying on a stand
-            LandscapeDeskClock(
-                timeText = formattedTime,
-                phaseLabel = timerState.phase.labelAr,
-                subtitle = timerState.selectedTaskTitle ?: timerState.selectedCategoryName,
-                progress = progress,
-                accentColor = accentColor,
-                isRunning = timerState.isRunning,
-                isCountUp = isCountUp,
-                ambientLabel = timerState.ambientSound.labelAr,
-                onStartPause = onStartPause,
-                onReset = onReset,
-                onSkip = onSkip,
-                onOpenSound = { showSoundSheet = true },
-            )
-        } else {
-            Column(
+    // Anti-selection protection for all timer chrome & labels
+    CompositionLocalProvider(LocalTextSelectionColors provides NoTextSelectionColors) {
+        BoxWithConstraints(
+            modifier = modifier
+                .fillMaxSize()
+                .background(bgColor),
+        ) {
+            // Cached GPU ambient glow backdrop layer (zero allocations per frame)
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = mainContentScale
-                        scaleY = mainContentScale
-                    }
-                    .verticalScroll(rememberScrollState())
-                    .widthIn(max = 600.dp)
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 8.dp, bottom = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Editorial Top Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text(
-                            text = "Student Hub",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
+                    .graphicsLayer { alpha = atmosphereAlpha }
+                    .drawWithCache {
+                        val center = Offset(size.width * 0.5f, size.height * 0.24f)
+                        val radius = size.maxDimension * 0.62f
+                        val brush = Brush.radialGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.14f),
+                                accentColor.copy(alpha = 0.04f),
+                                Color.Transparent,
+                            ),
+                            center = center,
+                            radius = radius,
                         )
-                        Text(
-                            text = "اليوم: ${todayMinutes} / ${settings.dailyGoalMinutes} د (${FormatUtils.formatPercent((dailyProgress * 100).toInt())})",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { showSoundSheet = true },
-                            modifier = Modifier.testTag("ambient_sound_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = "الأصوات المحيطية",
-                                tint = if (timerState.ambientSound != AmbientSoundType.OFF) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        onDrawBehind {
+                            drawCircle(brush = brush, radius = radius, center = center)
                         }
-                        IconButton(
-                            onClick = { showPresetsSheet = true },
-                            modifier = Modifier.testTag("presets_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = "القوالب الجاهزة",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(
-                            onClick = { onToggleZenMode(true) },
-                            modifier = Modifier.testTag("zen_mode_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Fullscreen,
-                                contentDescription = "وضع التركيز العميق",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
+                    },
+            )
 
-                Spacer(modifier = Modifier.height(12.dp))
+            val isLandscapeDeskClock = maxWidth > maxHeight && maxWidth >= 560.dp
 
-                // 5-Mode Spring Segmented Strip
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TimerMode.entries.forEach { mode ->
-                        val selected = timerState.mode == mode
-                        Surface(
-                            shape = CircleShape,
-                            color = if (selected) accentColor else MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = if (!selected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)) else null,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { onSelectMode(mode) }
-                                .testTag("mode_chip_${mode.name.lowercase()}"),
-                        ) {
-                            Text(
-                                text = mode.labelAr,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                AnimatedVisibility(visible = timerState.selectedTaskTitle != null) {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = accentColor.copy(alpha = 0.11f),
-                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = accentColor,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = timerState.selectedTaskTitle.orEmpty(),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(onClick = onClearLinkedTask) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "إزالة ربط المهمة",
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (categories.isNotEmpty() && timerState.selectedTaskTitle == null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        categories.forEach { cat ->
-                            val isSelected = timerState.selectedCategoryName == cat.name
-                            val dotColor = Color(cat.colorHex)
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { onSelectCategory(cat) },
-                                label = { Text(cat.name, maxLines = 1) },
-                                leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(dotColor),
-                                    )
-                                },
-                                modifier = Modifier.testTag("category_chip_${cat.id}"),
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Hero Animated Orbital Timer Ring with Celebration Ripple Halo
-                OrbitalTimerRing(
-                    progress = progress,
-                    timeText = formattedTime,
-                    phaseLabel = timerState.phase.labelAr,
-                    subtitle = ringSubtitle,
-                    accentColor = accentColor,
-                    isRunning = timerState.isRunning,
-                    isCountUp = isCountUp,
-                    currentRound = timerState.currentRound,
-                    totalRounds = timerState.totalRounds,
-                    showRoundDots = timerState.mode == TimerMode.POMODORO || timerState.mode == TimerMode.INTERVAL,
-                    celebrationPulse = timerState.sessionJustFinishedPulse,
-                    maxDialSize = 296.dp,
-                )
-
-                Spacer(modifier = Modifier.height(22.dp))
-
-                // Primary Tactile Transport Controls
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilledTonalIconButton(
-                        onClick = {
-                            if (timerState.mode == TimerMode.STOPWATCH && !timerState.isRunning && timerState.hasStarted) {
-                                onFinishStopwatchSave()
-                            } else {
-                                onReset()
-                            }
-                        },
-                        enabled = timerState.hasStarted || timerState.isRunning,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        ),
-                        modifier = Modifier
-                            .size(58.dp)
-                            .testTag("timer_reset_button"),
-                    ) {
-                        val isSave = timerState.mode == TimerMode.STOPWATCH && !timerState.isRunning && timerState.hasStarted
-                        Icon(
-                            imageVector = if (isSave) Icons.Rounded.Save else Icons.Rounded.Refresh,
-                            contentDescription = if (isSave) "حفظ الجلسة" else "إعادة ضبط",
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-
-                    Surface(
-                        shape = CircleShape,
-                        color = accentColor,
-                        shadowElevation = if (timerState.isRunning) 8.dp else 4.dp,
-                        modifier = Modifier
-                            .size(80.dp)
-                            .clip(CircleShape)
-                            .clickable { onStartPause() }
-                            .testTag("timer_start_pause_button"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (timerState.isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (timerState.isRunning) "إيقاف مؤقت" else "ابدأ",
-                                tint = Color.White,
-                                modifier = Modifier.size(38.dp),
-                            )
-                        }
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = {
-                            when (timerState.mode) {
-                                TimerMode.STOPWATCH -> if (timerState.isRunning) onRecordLap() else onReset()
-                                TimerMode.FLOWMODORO -> if (!timerState.isFlowBreakPhase && timerState.hasStarted) onFinishFlowStartBreak() else onSkip()
-                                else -> onSkip()
-                            }
-                        },
-                        enabled = when (timerState.mode) {
-                            TimerMode.STOPWATCH -> timerState.hasStarted
-                            TimerMode.FLOWMODORO -> timerState.hasStarted
-                            TimerMode.COUNTDOWN -> timerState.hasStarted
-                            else -> true
-                        },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        ),
-                        modifier = Modifier
-                            .size(58.dp)
-                            .testTag("timer_secondary_button"),
-                    ) {
-                        val icon = when (timerState.mode) {
-                            TimerMode.STOPWATCH -> if (timerState.isRunning) Icons.Rounded.Flag else Icons.Rounded.Refresh
-                            else -> Icons.Rounded.SkipNext
-                        }
-                        val desc = when (timerState.mode) {
-                            TimerMode.STOPWATCH -> if (timerState.isRunning) "لفة جديدة" else "إعادة ضبط"
-                            else -> "تخطي"
-                        }
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = desc,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-
-                if (timerState.mode == TimerMode.FLOWMODORO && timerState.hasStarted && !timerState.isFlowBreakPhase) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    FilledTonalButton(
-                        onClick = onFinishFlowStartBreak,
-                        modifier = Modifier.testTag("flow_take_break_button"),
-                    ) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("إنهاء الجلسة وأخذ استراحة")
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                when (timerState.mode) {
-                    TimerMode.POMODORO -> {
-                        PomodoroQuickCard(
-                            settings = settings,
-                            onAdjustMinutes = { onAdjustMillis(it * 60_000L) },
-                            onOpenPresets = { showPresetsSheet = true },
-                            onGoToTasks = onGoToTasks,
-                        )
-                    }
-                    TimerMode.COUNTDOWN -> {
-                        CountdownQuickCard(
-                            onSelectSeconds = onSetCountdownSeconds,
-                            onAdjustSeconds = { onAdjustMillis(it * 1000L) },
-                        )
-                    }
-                    TimerMode.INTERVAL -> {
-                        IntervalConfigCard(
-                            settings = settings,
-                            isLocked = timerState.isRunning,
-                            onUpdate = onUpdateIntervalConfig,
-                        )
-                    }
-                    TimerMode.STOPWATCH -> {
-                        StopwatchLapsCard(
-                            laps = timerState.laps,
-                            canSave = timerState.hasStarted && !timerState.isRunning,
-                            onSave = onFinishStopwatchSave,
-                        )
-                    }
-                    TimerMode.FLOWMODORO -> {
-                        FlowmodoroInfoCard(divisor = settings.flowBreakDivisor)
-                    }
-                }
-            }
-
-            // Fullscreen Deep Focus Zen Mode Overlay with smooth morph scale
-            AnimatedVisibility(
-                visible = timerState.isZenMode,
-                enter = fadeIn(tween(280)) + scaleIn(initialScale = 0.88f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-                exit = fadeOut(tween(220)) + scaleOut(targetScale = 0.90f),
-            ) {
-                ZenFocusOverlay(
+            if (isLandscapeDeskClock) {
+                LandscapeDeskClock(
                     timeText = formattedTime,
                     phaseLabel = timerState.phase.labelAr,
                     subtitle = timerState.selectedTaskTitle ?: timerState.selectedCategoryName,
@@ -605,12 +274,377 @@ fun TimerScreen(
                     accentColor = accentColor,
                     isRunning = timerState.isRunning,
                     isCountUp = isCountUp,
-                    celebrationPulse = timerState.sessionJustFinishedPulse,
                     ambientLabel = timerState.ambientSound.labelAr,
-                    onStartPause = onStartPause,
+                    isZenMode = timerState.isZenMode,
+                    onStartPause = safeStartPause,
+                    onReset = safeReset,
+                    onSkip = safeSkip,
                     onOpenSound = { showSoundSheet = true },
-                    onExit = { onToggleZenMode(false) },
+                    onToggleOrientation = safeToggleOrientation,
+                    onExitZen = safeZenExit,
                 )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = mainContentScale
+                            scaleY = mainContentScale
+                        }
+                        .verticalScroll(rememberScrollState())
+                        .widthIn(max = 600.dp)
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 8.dp, bottom = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column {
+                            Text(
+                                text = "Student Hub",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            Text(
+                                text = "اليوم: ${todayMinutes} / ${settings.dailyGoalMinutes} د (${FormatUtils.formatPercent((dailyProgress * 100).toInt())})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { showSoundSheet = true },
+                                modifier = Modifier.testTag("ambient_sound_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = "الأصوات المحيطية",
+                                    tint = if (timerState.ambientSound != AmbientSoundType.OFF) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = { showPresetsSheet = true },
+                                modifier = Modifier.testTag("presets_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "القوالب الجاهزة",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = safeZenOpen,
+                                modifier = Modifier.testTag("zen_mode_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Fullscreen,
+                                    contentDescription = "وضع الشاشة الكاملة",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // 5-Mode Spring Segmented Strip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TimerMode.entries.forEach { mode ->
+                            val selected = timerState.mode == mode
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) accentColor else MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = if (!selected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)) else null,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onSelectMode(mode) }
+                                    .testTag("mode_chip_${mode.name.lowercase()}"),
+                            ) {
+                                Text(
+                                    text = mode.labelAr,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    AnimatedVisibility(
+                        visible = timerState.selectedTaskTitle != null,
+                        enter = fadeIn(tween(140)),
+                        exit = fadeOut(tween(110)),
+                    ) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = accentColor.copy(alpha = 0.11f),
+                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = accentColor,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = timerState.selectedTaskTitle.orEmpty(),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = onClearLinkedTask) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "إزالة ربط المهمة",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (categories.isNotEmpty() && timerState.selectedTaskTitle == null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            categories.forEach { cat ->
+                                val isSelected = timerState.selectedCategoryName == cat.name
+                                val dotColor = Color(cat.colorHex)
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { onSelectCategory(cat) },
+                                    label = { Text(cat.name, maxLines = 1) },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(dotColor),
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("category_chip_${cat.id}"),
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OrbitalTimerRing(
+                        progress = progress,
+                        timeText = formattedTime,
+                        phaseLabel = timerState.phase.labelAr,
+                        subtitle = ringSubtitle,
+                        accentColor = accentColor,
+                        isRunning = timerState.isRunning,
+                        isCountUp = isCountUp,
+                        currentRound = timerState.currentRound,
+                        totalRounds = timerState.totalRounds,
+                        showRoundDots = timerState.mode == TimerMode.POMODORO || timerState.mode == TimerMode.INTERVAL,
+                        celebrationPulse = timerState.sessionJustFinishedPulse,
+                        maxDialSize = 296.dp,
+                    )
+
+                    Spacer(modifier = Modifier.height(22.dp))
+
+                    // Primary Tactile Transport Controls
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (timerState.mode == TimerMode.STOPWATCH && !timerState.isRunning && timerState.hasStarted) {
+                                    onFinishStopwatchSave()
+                                } else {
+                                    safeReset()
+                                }
+                            },
+                            enabled = timerState.hasStarted || timerState.isRunning,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ),
+                            modifier = Modifier
+                                .size(58.dp)
+                                .testTag("timer_reset_button"),
+                        ) {
+                            val isSave = timerState.mode == TimerMode.STOPWATCH && !timerState.isRunning && timerState.hasStarted
+                            Icon(
+                                imageVector = if (isSave) Icons.Rounded.Save else Icons.Rounded.Refresh,
+                                contentDescription = if (isSave) "حفظ الجلسة" else "إعادة ضبط",
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = accentColor,
+                            shadowElevation = if (timerState.isRunning) 6.dp else 3.dp,
+                            modifier = Modifier
+                                .size(80.dp)
+                                .clip(CircleShape)
+                                .clickable { safeStartPause() }
+                                .testTag("timer_start_pause_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (timerState.isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (timerState.isRunning) "إيقاف مؤقت" else "ابدأ",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(38.dp),
+                                )
+                            }
+                        }
+
+                        FilledTonalIconButton(
+                            onClick = {
+                                when (timerState.mode) {
+                                    TimerMode.STOPWATCH -> if (timerState.isRunning) onRecordLap() else safeReset()
+                                    TimerMode.FLOWMODORO -> if (!timerState.isFlowBreakPhase && timerState.hasStarted) onFinishFlowStartBreak() else safeSkip()
+                                    else -> safeSkip()
+                                }
+                            },
+                            enabled = when (timerState.mode) {
+                                TimerMode.STOPWATCH -> timerState.hasStarted
+                                TimerMode.FLOWMODORO -> timerState.hasStarted
+                                TimerMode.COUNTDOWN -> timerState.hasStarted
+                                else -> true
+                            },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ),
+                            modifier = Modifier
+                                .size(58.dp)
+                                .testTag("timer_secondary_button"),
+                        ) {
+                            val icon = when (timerState.mode) {
+                                TimerMode.STOPWATCH -> if (timerState.isRunning) Icons.Rounded.Flag else Icons.Rounded.Refresh
+                                else -> Icons.Rounded.SkipNext
+                            }
+                            val desc = when (timerState.mode) {
+                                TimerMode.STOPWATCH -> if (timerState.isRunning) "لفة جديدة" else "إعادة ضبط"
+                                else -> "تخطي"
+                            }
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = desc,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+
+                    // Crisp quick pill to enter Fullscreen Focus Mode right after starting timer
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalButton(
+                            onClick = safeZenOpen,
+                            modifier = Modifier.testTag("quick_fullscreen_button"),
+                        ) {
+                            Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("الشاشة الكاملة")
+                        }
+                        if (timerState.mode == TimerMode.FLOWMODORO && timerState.hasStarted && !timerState.isFlowBreakPhase) {
+                            FilledTonalButton(
+                                onClick = onFinishFlowStartBreak,
+                                modifier = Modifier.testTag("flow_take_break_button"),
+                            ) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("أخذ استراحة")
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    when (timerState.mode) {
+                        TimerMode.POMODORO -> {
+                            PomodoroQuickCard(
+                                settings = settings,
+                                onAdjustMinutes = { onAdjustMillis(it * 60_000L) },
+                                onOpenPresets = { showPresetsSheet = true },
+                                onGoToTasks = onGoToTasks,
+                            )
+                        }
+                        TimerMode.COUNTDOWN -> {
+                            CountdownQuickCard(
+                                onSelectSeconds = onSetCountdownSeconds,
+                                onAdjustSeconds = { onAdjustMillis(it * 1000L) },
+                            )
+                        }
+                        TimerMode.INTERVAL -> {
+                            IntervalConfigCard(
+                                settings = settings,
+                                isLocked = timerState.isRunning,
+                                onUpdate = onUpdateIntervalConfig,
+                            )
+                        }
+                        TimerMode.STOPWATCH -> {
+                            StopwatchLapsCard(
+                                laps = timerState.laps,
+                                canSave = timerState.hasStarted && !timerState.isRunning,
+                                onSave = onFinishStopwatchSave,
+                            )
+                        }
+                        TimerMode.FLOWMODORO -> {
+                            FlowmodoroInfoCard(divisor = settings.flowBreakDivisor)
+                        }
+                    }
+                }
+
+                // Fullscreen Deep Focus Zen Mode Overlay (Portrait) with crisp Landscape/Portrait toggle
+                AnimatedVisibility(
+                    visible = timerState.isZenMode,
+                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.94f, animationSpec = tween(200, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.95f, animationSpec = tween(150)),
+                ) {
+                    ZenFocusOverlay(
+                        timeText = formattedTime,
+                        phaseLabel = timerState.phase.labelAr,
+                        subtitle = timerState.selectedTaskTitle ?: timerState.selectedCategoryName,
+                        progress = progress,
+                        accentColor = accentColor,
+                        isRunning = timerState.isRunning,
+                        isCountUp = isCountUp,
+                        celebrationPulse = timerState.sessionJustFinishedPulse,
+                        ambientLabel = timerState.ambientSound.labelAr,
+                        zenOrientation = timerState.zenOrientation,
+                        onStartPause = safeStartPause,
+                        onOpenSound = { showSoundSheet = true },
+                        onToggleOrientation = safeToggleOrientation,
+                        onExit = safeZenExit,
+                    )
+                }
             }
         }
     }
@@ -666,15 +700,18 @@ private fun LandscapeDeskClock(
     isRunning: Boolean,
     isCountUp: Boolean,
     ambientLabel: String,
+    isZenMode: Boolean,
     onStartPause: () -> Unit,
     onReset: () -> Unit,
     onSkip: () -> Unit,
     onOpenSound: () -> Unit,
+    onToggleOrientation: () -> Unit,
+    onExitZen: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 36.dp, vertical = 20.dp),
+            .padding(horizontal = 28.dp, vertical = 16.dp),
     ) {
         Row(
             modifier = Modifier
@@ -691,23 +728,62 @@ private fun LandscapeDeskClock(
                     text = "$phaseLabel • $subtitle",
                     style = MaterialTheme.typography.titleMedium,
                     color = accentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable { onOpenSound() },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onOpenSound() },
                 ) {
-                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
-                    Text(ambientLabel, style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
+                        Text(ambientLabel, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                // Explicit switch back to Portrait (شاقولي)
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onToggleOrientation() }
+                        .testTag("desk_clock_orientation_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ScreenRotation,
+                            contentDescription = "تبديل إلى الوضع الشاقولي",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "شاقولي",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+                if (isZenMode) {
+                    IconButton(
+                        onClick = onExitZen,
+                        modifier = Modifier.testTag("exit_zen_landscape_button"),
+                    ) {
+                        Icon(Icons.Rounded.FullscreenExit, contentDescription = "الخروج من الشاشة الكاملة")
+                    }
                 }
             }
         }
@@ -717,21 +793,15 @@ private fun LandscapeDeskClock(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                AnimatedContent(
-                    targetState = timeText,
-                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
-                    label = "desk_clock_digits",
-                ) { text ->
-                    Text(
-                        text = text,
-                        fontFamily = JetBrainsMono,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = if (text.length >= 8) 72.sp else 92.sp,
-                        letterSpacing = (-2.5).sp,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                    )
-                }
+                Text(
+                    text = timeText,
+                    fontFamily = JetBrainsMono,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = if (timeText.length >= 8) 72.sp else 92.sp,
+                    letterSpacing = (-2.5).sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                )
             }
             if (!isCountUp) {
                 Spacer(modifier = Modifier.height(10.dp))
@@ -751,7 +821,7 @@ private fun LandscapeDeskClock(
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 8.dp),
+                .padding(bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -810,24 +880,12 @@ private fun PomodoroQuickCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilledTonalButton(
-                    onClick = { onAdjustMinutes(5) },
-                    modifier = Modifier.weight(1f),
-                ) { Text("+5 د") }
-                FilledTonalButton(
-                    onClick = { onAdjustMinutes(1) },
-                    modifier = Modifier.weight(1f),
-                ) { Text("+1 د") }
-                FilledTonalButton(
-                    onClick = { onAdjustMinutes(-1) },
-                    modifier = Modifier.weight(1f),
-                ) { Text("-1 د") }
+                FilledTonalButton(onClick = { onAdjustMinutes(5) }, modifier = Modifier.weight(1f)) { Text("+5 د") }
+                FilledTonalButton(onClick = { onAdjustMinutes(1) }, modifier = Modifier.weight(1f)) { Text("+1 د") }
+                FilledTonalButton(onClick = { onAdjustMinutes(-1) }, modifier = Modifier.weight(1f)) { Text("-1 د") }
             }
             Spacer(modifier = Modifier.height(6.dp))
-            TextButton(
-                onClick = onGoToTasks,
-                modifier = Modifier.align(Alignment.End),
-            ) {
+            TextButton(onClick = onGoToTasks, modifier = Modifier.align(Alignment.End)) {
                 Text("ربط الجلسة بمهمة من قائمة المهام")
             }
         }
@@ -839,14 +897,16 @@ private fun CountdownQuickCard(
     onSelectSeconds: (Int) -> Unit,
     onAdjustSeconds: (Int) -> Unit,
 ) {
-    val quickOptions = listOf(
-        5 * 60 to "5 د",
-        10 * 60 to "10 د",
-        15 * 60 to "15 د",
-        25 * 60 to "25 د",
-        45 * 60 to "45 د",
-        60 * 60 to "60 د",
-    )
+    val quickOptions = remember {
+        listOf(
+            5 * 60 to "5 د",
+            10 * 60 to "10 د",
+            15 * 60 to "15 د",
+            25 * 60 to "25 د",
+            45 * 60 to "45 د",
+            60 * 60 to "60 د",
+        )
+    }
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -880,18 +940,9 @@ private fun CountdownQuickCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilledTonalButton(
-                    onClick = { onAdjustSeconds(300) },
-                    modifier = Modifier.weight(1f),
-                ) { Text("+5 د") }
-                FilledTonalButton(
-                    onClick = { onAdjustSeconds(60) },
-                    modifier = Modifier.weight(1f),
-                ) { Text("+1 د") }
-                FilledTonalButton(
-                    onClick = { onAdjustSeconds(-60) },
-                    modifier = Modifier.weight(1f),
-                ) { Text("-1 د") }
+                FilledTonalButton(onClick = { onAdjustSeconds(300) }, modifier = Modifier.weight(1f)) { Text("+5 د") }
+                FilledTonalButton(onClick = { onAdjustSeconds(60) }, modifier = Modifier.weight(1f)) { Text("+1 د") }
+                FilledTonalButton(onClick = { onAdjustSeconds(-60) }, modifier = Modifier.weight(1f)) { Text("-1 د") }
             }
         }
     }
@@ -1102,8 +1153,10 @@ private fun ZenFocusOverlay(
     isCountUp: Boolean,
     celebrationPulse: Int,
     ambientLabel: String,
+    zenOrientation: ZenOrientationMode,
     onStartPause: () -> Unit,
     onOpenSound: () -> Unit,
+    onToggleOrientation: () -> Unit,
     onExit: () -> Unit,
 ) {
     Box(
@@ -1143,11 +1196,41 @@ private fun ZenFocusOverlay(
                 }
             }
 
-            IconButton(
-                onClick = onExit,
-                modifier = Modifier.testTag("exit_zen_button"),
-            ) {
-                Icon(Icons.Rounded.FullscreenExit, contentDescription = "الخروج من وضع التركيز")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                // Dedicated Orientation Toggle Button: Landscape (أفقي) <-> Portrait (شاقولي)
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onToggleOrientation() }
+                        .testTag("zen_orientation_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ScreenRotation,
+                            contentDescription = "تبديل اتجاه الشاشة",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (zenOrientation == ZenOrientationMode.PORTRAIT) "أفقي" else "شاقولي",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onExit,
+                    modifier = Modifier.testTag("exit_zen_button"),
+                ) {
+                    Icon(Icons.Rounded.FullscreenExit, contentDescription = "الخروج من وضع الشاشة الكاملة")
+                }
             }
         }
 

@@ -13,8 +13,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +56,12 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+// Precomputed 60-tick unit vectors to eliminate per-frame trig allocations
+private val TICK_UNIT_VECTORS: List<Offset> = List(60) { i ->
+    val rad = ((i * 6.0) - 90.0) * PI / 180.0
+    Offset(cos(rad).toFloat(), sin(rad).toFloat())
+}
+
 @Composable
 fun OrbitalTimerRing(
     progress: Float,
@@ -78,43 +82,48 @@ fun OrbitalTimerRing(
         targetValue = progress.coerceIn(0f, 1f),
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
+            stiffness = Spring.StiffnessMedium,
         ),
         label = "ring_progress",
     )
 
-    // Subtle celebration halo ripple + gentle scale bounce on completion
     val rippleProgress = remember { Animatable(0f) }
     val bounceScale = remember { Animatable(1f) }
     LaunchedEffect(celebrationPulse) {
         if (celebrationPulse > 0) {
             rippleProgress.snapTo(0f)
             bounceScale.snapTo(1f)
-            bounceScale.animateTo(1.045f, spring(stiffness = Spring.StiffnessMedium))
+            bounceScale.animateTo(1.04f, spring(stiffness = Spring.StiffnessMedium))
             bounceScale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
-            rippleProgress.animateTo(1f, tween(durationMillis = 1200, easing = FastOutSlowInEasing))
+            rippleProgress.animateTo(1f, tween(durationMillis = 950, easing = FastOutSlowInEasing))
         }
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "ring_ambient")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "halo_pulse",
-    )
-    val countUpRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 8000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "count_up_sweep",
-    )
+    // Only drive infinite transitions while actually running to save CPU/GPU/battery when idle
+    val infiniteTransition = if (isRunning) rememberInfiniteTransition(label = "ring_active") else null
+    val pulseScale = if (infiniteTransition != null) {
+        infiniteTransition.animateFloat(
+            initialValue = 0.96f,
+            targetValue = 1.04f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "halo_pulse",
+        ).value
+    } else 1f
+
+    val countUpRotation = if (infiniteTransition != null && isCountUp) {
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 7500, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "count_up_sweep",
+        ).value
+    } else 0f
 
     val trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     val tickColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
@@ -132,43 +141,33 @@ fun OrbitalTimerRing(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { clip = false },
+        ) {
             val minDim = size.minDimension
             val center = Offset(size.width / 2f, size.height / 2f)
             val strokePx = minDim * 0.042f
             val outerRadius = (minDim / 2f) - strokePx * 1.45f
 
-            // Quiet expanding celebration rings when a session finishes
-            if (rippleProgress.value > 0f && rippleProgress.value < 1f) {
-                val p = rippleProgress.value
-                val alpha1 = (1f - p) * 0.52f
+            // Quiet expanding celebration rings on session completion
+            val rp = rippleProgress.value
+            if (rp > 0f && rp < 1f) {
                 drawCircle(
-                    color = warmCelebration.copy(alpha = alpha1),
-                    radius = outerRadius + p * strokePx * 2.1f,
+                    color = warmCelebration.copy(alpha = (1f - rp) * 0.48f),
+                    radius = outerRadius + rp * strokePx * 2.0f,
                     center = center,
-                    style = Stroke(width = (1f - p) * strokePx * 0.65f),
+                    style = Stroke(width = (1f - rp) * strokePx * 0.6f),
                 )
-                val p2 = (p * 1.15f - 0.15f).coerceIn(0f, 1f)
-                if (p2 > 0f) {
-                    drawCircle(
-                        color = accentColor.copy(alpha = (1f - p2) * 0.42f),
-                        radius = outerRadius + p2 * strokePx * 2.6f,
-                        center = center,
-                        style = Stroke(width = (1f - p2) * strokePx * 0.5f),
-                    )
-                }
             }
 
-            // Soft breathing radial aura behind the dial when active
-            val auraAlpha = if (isRunning) 0.20f else 0.07f
-            val auraRadius = outerRadius * (if (isRunning) 1.15f * pulseScale else 1.05f)
+            // Soft GPU-friendly breathing aura behind dial (no expensive sweep allocations)
+            val auraAlpha = if (isRunning) 0.16f else 0.06f
+            val auraRadius = outerRadius * (if (isRunning) 1.12f * pulseScale else 1.04f)
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        accentColor.copy(alpha = auraAlpha),
-                        accentColor.copy(alpha = auraAlpha * 0.35f),
-                        Color.Transparent,
-                    ),
+                    colors = listOf(accentColor.copy(alpha = auraAlpha), Color.Transparent),
                     center = center,
                     radius = auraRadius,
                 ),
@@ -178,45 +177,33 @@ fun OrbitalTimerRing(
 
             // Inner porcelain disk
             drawCircle(
-                color = surfaceGlow.copy(alpha = 0.88f),
+                color = surfaceGlow.copy(alpha = 0.9f),
                 radius = outerRadius - strokePx * 1.15f,
                 center = center,
             )
 
-            // Fine dial tick marks (60 ticks, major every 5)
+            // Precomputed dial tick marks (zero trig calls per frame)
             val tickOuter = outerRadius - strokePx * 0.68f
+            val majorLen = strokePx * 0.48f
+            val minorLen = strokePx * 0.25f
             for (i in 0 until 60) {
-                val angleRad = ((i * 6.0) - 90.0) * PI / 180.0
+                val u = TICK_UNIT_VECTORS[i]
                 val isMajor = i % 5 == 0
-                val tickInner = tickOuter - if (isMajor) strokePx * 0.48f else strokePx * 0.26f
-                val start = Offset(
-                    center.x + (tickInner * cos(angleRad)).toFloat(),
-                    center.y + (tickInner * sin(angleRad)).toFloat(),
-                )
-                val end = Offset(
-                    center.x + (tickOuter * cos(angleRad)).toFloat(),
-                    center.y + (tickOuter * sin(angleRad)).toFloat(),
-                )
-                val tickProgressAngle = if (isCountUp) {
-                    (i * 6f + 360f - countUpRotation) % 360f
+                val innerR = tickOuter - if (isMajor) majorLen else minorLen
+                val isLit = if (isCountUp) {
+                    isRunning && ((i * 6f + 360f - countUpRotation) % 360f) < 90f
                 } else {
-                    if (i / 60f <= animatedProgress) 0f else 180f
-                }
-                val color = when {
-                    isRunning && isCountUp && tickProgressAngle < 90f -> accentColor.copy(alpha = 0.65f)
-                    !isCountUp && i / 60f <= animatedProgress && animatedProgress > 0f -> accentColor.copy(alpha = 0.45f)
-                    else -> tickColor
+                    animatedProgress > 0f && (i / 60f) <= animatedProgress
                 }
                 drawLine(
-                    color = color,
-                    start = start,
-                    end = end,
-                    strokeWidth = if (isMajor) 2.5f else 1.4f,
+                    color = if (isLit) accentColor.copy(alpha = 0.5f) else tickColor,
+                    start = Offset(center.x + u.x * innerR, center.y + u.y * innerR),
+                    end = Offset(center.x + u.x * tickOuter, center.y + u.y * tickOuter),
+                    strokeWidth = if (isMajor) 2.4f else 1.3f,
                     cap = StrokeCap.Round,
                 )
             }
 
-            // Base circular track
             val arcTopLeft = Offset(center.x - outerRadius, center.y - outerRadius)
             val arcSize = Size(outerRadius * 2f, outerRadius * 2f)
             drawArc(
@@ -229,27 +216,12 @@ fun OrbitalTimerRing(
                 style = Stroke(width = strokePx, cap = StrokeCap.Round),
             )
 
-            // Active progress arc or graceful rotating arc for count-up modes
-            val sweepAngle: Float
-            val startAngle: Float
-            if (isCountUp) {
-                startAngle = if (isRunning) countUpRotation - 90f else -90f
-                sweepAngle = if (isRunning) 110f else 18f
-            } else {
-                startAngle = -90f
-                sweepAngle = 360f * animatedProgress
-            }
+            val startAngle = if (isCountUp) (if (isRunning) countUpRotation - 90f else -90f) else -90f
+            val sweepAngle = if (isCountUp) (if (isRunning) 108f else 18f) else 360f * animatedProgress
 
             if (sweepAngle > 0.5f) {
                 drawArc(
-                    brush = Brush.sweepGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = 0.68f),
-                            accentColor,
-                            accentColor.copy(alpha = 0.94f),
-                        ),
-                        center = center,
-                    ),
+                    color = accentColor,
                     startAngle = startAngle,
                     sweepAngle = sweepAngle,
                     useCenter = false,
@@ -264,8 +236,8 @@ fun OrbitalTimerRing(
                     center.y + (outerRadius * sin(endRad)).toFloat(),
                 )
                 drawCircle(
-                    color = accentColor.copy(alpha = if (isRunning) 0.35f else 0.18f),
-                    radius = strokePx * 1.15f,
+                    color = accentColor.copy(alpha = if (isRunning) 0.34f else 0.16f),
+                    radius = strokePx * 1.1f,
                     center = dotCenter,
                 )
                 drawCircle(
@@ -296,22 +268,16 @@ fun OrbitalTimerRing(
             Spacer(modifier = Modifier.height(10.dp))
 
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                AnimatedContent(
-                    targetState = timeText,
-                    transitionSpec = {
-                        (fadeIn(tween(160)) + slideInVertically(tween(160)) { it / 8 }) togetherWith
-                            (fadeOut(tween(120)) + slideOutVertically(tween(120)) { -it / 8 })
-                    },
-                    label = "timer_digits",
-                ) { formatted ->
-                    val fontSize = when {
-                        formatted.length >= 10 -> 34.sp
-                        formatted.length >= 8 -> 40.sp
-                        formatted.length <= 4 -> 58.sp
-                        else -> 54.sp
-                    }
+                val fontSize = when {
+                    timeText.length >= 10 -> 34.sp
+                    timeText.length >= 8 -> 40.sp
+                    timeText.length <= 4 -> 58.sp
+                    else -> 54.sp
+                }
+                if (isCountUp && isRunning) {
+                    // Direct draw in rapid stopwatch mode to guarantee zero frame jitter
                     Text(
-                        text = formatted,
+                        text = timeText,
                         fontFamily = JetBrainsMono,
                         fontWeight = FontWeight.Medium,
                         fontSize = fontSize,
@@ -319,6 +285,22 @@ fun OrbitalTimerRing(
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                     )
+                } else {
+                    AnimatedContent(
+                        targetState = timeText,
+                        transitionSpec = { fadeIn(tween(110)) togetherWith fadeOut(tween(90)) },
+                        label = "timer_digits",
+                    ) { formatted ->
+                        Text(
+                            text = formatted,
+                            fontFamily = JetBrainsMono,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = fontSize,
+                            letterSpacing = (-1.5).sp,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
 
